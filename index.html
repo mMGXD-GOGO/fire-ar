@@ -6,6 +6,70 @@
   <title>火場 30 公分 AR 測試</title>
   <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+  <script>
+    // 動態煙霧：一群永遠面向鏡頭的煙霧貼圖，從門縫往上飄、慢慢變大、變淡，消失後從底下重生
+    // 用法：<a-entity smoke="count: 40; color: #3c3c42; width: 0.9; rise: 2.2; life: 4"></a-entity>
+    AFRAME.registerComponent('smoke', {
+      schema: {
+        count: { default: 40 },        // 煙團數量（越多越濃，手機越吃力）
+        color: { default: '#3c3c42' }, // 煙的顏色（黑煙偏暗、白煙偏亮）
+        width: { default: 0.9 },       // 冒煙的範圍寬度（門寬 0.9）
+        rise:  { default: 2.2 },       // 往上飄多高
+        life:  { default: 4 },         // 每團煙存在幾秒
+        size:  { default: 1.1 },       // 煙團最後長多大
+        opacity: { default: 0.8 },     // 最濃時的不透明度
+        drift: { default: 0.35 }       // 飄動時往旁邊偏移的量
+      },
+      init() {
+        const THREE = AFRAME.THREE;
+        const c = document.createElement('canvas'); c.width = c.height = 128;
+        const g = c.getContext('2d');
+        for (let i = 0; i < 14; i++) {              // 幾個重疊的柔和圓 → 不規則煙團
+          const x = 40 + Math.random() * 48, y = 40 + Math.random() * 48, r = 22 + Math.random() * 22;
+          const gr = g.createRadialGradient(x, y, 0, x, y, r);
+          gr.addColorStop(0, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+        }
+        this.tex = new THREE.CanvasTexture(c);
+        this.group = new THREE.Group();
+        this.el.setObject3D('smoke', this.group);
+        this.parts = [];
+        for (let i = 0; i < this.data.count; i++) {
+          const mat = new THREE.SpriteMaterial({ map: this.tex, color: this.data.color, transparent: true, depthWrite: false, opacity: 0 });
+          const s = new THREE.Sprite(mat);
+          this.group.add(s);
+          const p = { s, age: Math.random() * this.data.life };   // 一開始就錯開，不會一起冒出來
+          this.reset(p); p.age = Math.random() * p.life;
+          this.parts.push(p);
+        }
+      },
+      reset(p) {
+        const d = this.data;
+        p.age = 0;
+        p.life = d.life * (0.7 + Math.random() * 0.6);
+        p.x0 = (Math.random() - 0.5) * d.width;
+        p.z0 = 0.05 + Math.random() * 0.15;
+        p.dx = (Math.random() - 0.3) * d.drift;
+        p.rot = (Math.random() - 0.5) * 0.6;
+        p.s.material.rotation = Math.random() * Math.PI * 2;
+      },
+      tick(t, dt) {
+        const d = this.data, sec = Math.min(dt || 16, 50) / 1000;
+        for (const p of this.parts) {
+          p.age += sec;
+          if (p.age > p.life) this.reset(p);
+          const k = p.age / p.life;
+          const up = d.rise * (1 - Math.pow(1 - k, 1.6));        // 先快後慢往上飄
+          p.s.position.set(p.x0 + p.dx * k, 0.03 + up, p.z0 + 0.25 * k);
+          const sz = 0.15 + d.size * k;
+          p.s.scale.set(sz, sz, 1);
+          p.s.material.rotation += p.rot * sec;
+          p.s.material.opacity = d.opacity * (k < 0.15 ? k / 0.15 : 1 - (k - 0.15) / 0.85);
+        }
+      },
+      remove() { this.el.removeObject3D('smoke'); this.tex.dispose(); }
+    });
+  </script>
   <style>
     body { margin: 0; overflow: hidden; }
     #hint { position: fixed; left: 0; right: 0; bottom: 24px; text-align: center; z-index: 10;
@@ -23,7 +87,6 @@
            vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
     <a-assets>
       <a-asset-item id="door" src="./door_hot.glb"></a-asset-item>
-      <a-asset-item id="smoke" src="./smoke.glb"></a-asset-item>
     </a-assets>
 
     <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
@@ -35,8 +98,12 @@
       <!-- 擺放方式由下方程式依網址決定：預設平放；網址加 ?mode=upright 為直立螢幕 -->
       <a-entity id="rig" position="0 0 0" rotation="90 0 0" scale="0.2 0.2 0.2">
         <a-gltf-model src="#door"></a-gltf-model>
-        <!-- 黑煙層：不想要就把下面這行刪掉 -->
-        <a-gltf-model src="#smoke"></a-gltf-model>
+        <!-- 門把發燙的紅光（一閃一閃放大縮小） -->
+        <a-sphere position="0.35 1.0 0.13" radius="0.1" segments-width="16" segments-height="12"
+                  material="color: #ff4a10; emissive: #ff3a00; emissiveIntensity: 1; transparent: true; opacity: 0.35; depthWrite: false"
+                  animation="property: scale; from: 0.8 0.8 0.8; to: 1.5 1.5 1.5; dir: alternate; loop: true; dur: 700; easing: easeInOutSine"></a-sphere>
+        <!-- 門縫冒出的黑煙（數字可以調：count 濃度、rise 高度、life 速度、color 顏色） -->
+        <a-entity smoke="count: 40; color: #3c3c42; width: 0.9; rise: 2.2; life: 4"></a-entity>
       </a-entity>
     </a-entity>
   </a-scene>
