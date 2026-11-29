@@ -32,14 +32,12 @@
 
     <!-- targetIndex 0 = 編譯時的第 1 張圖 -->
     <a-entity id="target0" mindar-image-target="targetIndex: 0">
-      <!-- 掃「直立的螢幕」用這組：門直立、疊在圖上畫的那扇門上 -->
-      <!-- position：左右 上下 前後；上下 -0.43 = 圖上門的底部；前後 0.02 = 稍微浮在圖片前面 -->
-      <a-entity position="0 -0.43 0.02" rotation="0 0 0" scale="0.4 0.4 0.4">
+      <!-- 擺放方式由下方程式依網址決定：預設平放；網址加 ?mode=upright 為直立螢幕 -->
+      <a-entity id="rig" position="0 0 0" rotation="90 0 0" scale="0.2 0.2 0.2">
         <a-gltf-model src="#door"></a-gltf-model>
         <!-- 黑煙層：不想要就把下面這行刪掉 -->
         <a-gltf-model src="#smoke"></a-gltf-model>
       </a-entity>
-      <!-- 如果改掃「平放在桌上的紙卡」，把上面 rotation 改成 "90 0 0"、position 改成 "0 0 0"，門就會從卡片上站起來 -->
     </a-entity>
   </a-scene>
 
@@ -63,6 +61,16 @@
       else { setTimeout(() => { try { s.start(); } catch (e) { location.reload(); } }, 400); }
     });
     document.getElementById('restart').onclick = restartAR;
+
+    // 擺放方式：預設「平放」（iPad、紙卡平放在桌上，門從圖上站起來）
+    // 網址後面加 ?mode=upright 則是「直立螢幕」（電腦螢幕，門疊在圖上畫的門上）
+    const LAYOUT = {
+      flat:    { position: '0 0 0',        rotation: '90 0 0', scale: '0.2 0.2 0.2' },
+      upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
+    };
+    const mode = new URLSearchParams(location.search).get('mode') === 'upright' ? 'upright' : 'flat';
+    const rig = document.getElementById('rig');
+    Object.entries(LAYOUT[mode]).forEach(([k, v]) => rig.setAttribute(k, v));
     sceneEl.addEventListener('arError', () => { document.getElementById('hint').textContent = '相機啟動失敗，請按右上角重新開始'; });
 
     const hint = document.getElementById('hint');
