@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>火場 30 公分 AR 測試</title>
+  <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+  <style>
+    body { margin: 0; overflow: hidden; }
+    #hint { position: fixed; left: 0; right: 0; bottom: 24px; text-align: center; z-index: 10;
+            font: 16px/1.4 sans-serif; color: #fff; text-shadow: 0 1px 3px #000; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="hint">對準「事件卡 01 門把很燙」的圖片</div>
+
+  <a-scene mindar-image="imageTargetSrc: ./targets.mind;"
+           color-space="sRGB" renderer="colorManagement: true; physicallyCorrectLights: true"
+           vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
+    <a-assets>
+      <a-asset-item id="door" src="./door_hot.glb"></a-asset-item>
+      <a-asset-item id="smoke" src="./smoke.glb"></a-asset-item>
+    </a-assets>
+
+    <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+    <a-light type="ambient" intensity="1.2"></a-light>
+    <a-light type="directional" intensity="2" position="0.5 1 1"></a-light>
+
+    <!-- targetIndex 0 = 編譯時的第 1 張圖 -->
+    <a-entity id="target0" mindar-image-target="targetIndex: 0">
+      <!-- 門：rotation 讓門站在圖上，scale 決定大小（不對就改這兩個） -->
+      <a-gltf-model src="#door" rotation="90 0 0" scale="0.2 0.2 0.2"></a-gltf-model>
+      <!-- 黑煙層：不想要就把下面這行刪掉 -->
+      <a-gltf-model src="#smoke" rotation="90 0 0" scale="0.2 0.2 0.2"></a-gltf-model>
+    </a-entity>
+  </a-scene>
+
+  <script>
+    const hint = document.getElementById('hint');
+    const t = document.getElementById('target0');
+    t.addEventListener('targetFound', () => { hint.textContent = '找到了！'; });
+    t.addEventListener('targetLost',  () => { hint.textContent = '對準「事件卡 01 門把很燙」的圖片'; });
+  </script>
+</body>
+</html>
