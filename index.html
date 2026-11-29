@@ -29,10 +29,14 @@
 
     <!-- targetIndex 0 = 編譯時的第 1 張圖 -->
     <a-entity id="target0" mindar-image-target="targetIndex: 0">
-      <!-- 門：rotation 讓門站在圖上，scale 決定大小（不對就改這兩個） -->
-      <a-gltf-model src="#door" rotation="90 0 0" scale="0.2 0.2 0.2"></a-gltf-model>
-      <!-- 黑煙層：不想要就把下面這行刪掉 -->
-      <a-gltf-model src="#smoke" rotation="90 0 0" scale="0.2 0.2 0.2"></a-gltf-model>
+      <!-- 掃「直立的螢幕」用這組：門直立、疊在圖上畫的那扇門上 -->
+      <!-- position：左右 上下 前後；上下 -0.43 = 圖上門的底部；前後 0.02 = 稍微浮在圖片前面 -->
+      <a-entity position="0 -0.43 0.02" rotation="0 0 0" scale="0.4 0.4 0.4">
+        <a-gltf-model src="#door"></a-gltf-model>
+        <!-- 黑煙層：不想要就把下面這行刪掉 -->
+        <a-gltf-model src="#smoke"></a-gltf-model>
+      </a-entity>
+      <!-- 如果改掃「平放在桌上的紙卡」，把上面 rotation 改成 "90 0 0"、position 改成 "0 0 0"，門就會從卡片上站起來 -->
     </a-entity>
   </a-scene>
 
