@@ -151,7 +151,8 @@
         width: { default: 0.7 },        // 分布寬度（門寬 0.9）
         rise:  { default: 0.9 },        // 飄多高
         life:  { default: 2.6 },        // 每條線存在幾秒
-        color: { default: '#6a6a70' }   // 線的顏色
+        color: { default: '#6a6a70' },  // 線的顏色
+        opacity: { default: 0.95 }      // 最濃時的不透明度（味道淡就調低）
       },
       init() {
         const THREE = AFRAME.THREE, d = this.data;
@@ -185,10 +186,88 @@
           p.m.position.set(p.x0 + 0.04 * Math.sin(t / 400 + p.i * 2), 0.02 + d.rise * k, 0.09);
           const s = 0.8 + 0.5 * k;
           p.m.scale.set(0.09 * s, 0.34 * s, 1);
-          p.m.material.opacity = Math.sin(Math.PI * k) * 0.95;
+          p.m.material.opacity = Math.sin(Math.PI * k) * d.opacity;
         }
       },
       remove() { this.el.removeObject3D('stink'); this.tex.dispose(); }
+    });
+
+    // 狗繞圈跑：跑步時四隻腳前後擺、身體上下彈、尾巴搖、每隔一下抬頭叫
+    // <a-entity gltf-model="#dog" dog-run="cx: -0.35; cz: 0.55; rx: 0.45; rz: 0.3"></a-entity>
+    // 模型零件名稱見 make_dog.py：head*、leg_fl*、leg_fr*、leg_bl*、leg_br*、tail*
+    AFRAME.registerComponent('dog-run', {
+      schema: {
+        cx: { default: 0 }, cz: { default: 0.5 },     // 繞圈的中心
+        rx: { default: 0.45 }, rz: { default: 0.3 },  // 繞圈的寬、深（橢圓）
+        speed: { default: 1.6 },                      // 繞圈速度（越大越快）
+        step: { default: 3.2 },                       // 每秒跑幾步
+        bark: { default: 1.1 }                        // 幾秒叫一聲（要和 bark-bubble 的 period 一樣）
+      },
+      init() {
+        this.parts = null;
+        this.el.addEventListener('model-loaded', () => {
+          const root = this.el.getObject3D('mesh');
+          const find = prefix => { const a = []; root.traverse(o => { if (o.isMesh && o.name.startsWith(prefix)) a.push(o); }); return a; };
+          this.parts = { head: find('head'), fl: find('leg_fl'), fr: find('leg_fr'), bl: find('leg_bl'), br: find('leg_br'), tail: find('tail') };
+        });
+      },
+      tick(t) {
+        const d = this.data, s = t / 1000, o = this.el.object3D;
+        const th = s * d.speed;
+        const vx = -d.rx * Math.sin(th), vz = d.rz * Math.cos(th);
+        const ph = s * d.step * Math.PI * 2;
+        o.position.set(d.cx + d.rx * Math.cos(th), Math.abs(Math.sin(ph / 2)) * 0.03, d.cz + d.rz * Math.sin(th));
+        o.rotation.set(0, Math.atan2(-vz, vx), 0);
+        if (!this.parts) return;
+        const sw = 0.6 * Math.sin(ph), P = this.parts;
+        P.fl.concat(P.br).forEach(m => m.rotation.z = sw);
+        P.fr.concat(P.bl).forEach(m => m.rotation.z = -sw);
+        P.tail.forEach(m => m.rotation.x = 0.5 * Math.sin(s * 14));
+        const bp = (s % d.bark) / d.bark;                 // 叫的時候頭往上抬
+        P.head.forEach(m => m.rotation.z = bp < 0.3 ? 0.35 * Math.sin(bp / 0.3 * Math.PI) : 0);
+      }
+    });
+
+    // 狗叫聲的對話框：「汪！」「汪汪！」輪流跳出來（漫畫的爆炸形對話框）
+    // 放在有 dog-run 的 entity 裡面，跟著狗跑
+    AFRAME.registerComponent('bark-bubble', {
+      schema: {
+        period: { default: 1.1 },          // 幾秒叫一聲
+        words:  { default: '汪！,汪汪！' },  // 輪流出現的字，用逗號分開
+        size:   { default: 0.42 },         // 對話框大小
+        y:      { default: 0.85 }          // 離地多高
+      },
+      init() {
+        const THREE = AFRAME.THREE, d = this.data;
+        this.texs = d.words.split(',').map(w => {
+          const c = document.createElement('canvas'); c.width = 320; c.height = 224;
+          const g = c.getContext('2d'), cx = 160, cy = 112, N = 14;
+          g.beginPath();
+          for (let i = 0; i <= N * 2; i++) {                 // 爆炸形：尖角一長一短
+            const a = i / (N * 2) * Math.PI * 2, r = i % 2 ? 0.78 : 1;
+            const x = cx + Math.cos(a) * 150 * r, y = cy + Math.sin(a) * 100 * r;
+            i ? g.lineTo(x, y) : g.moveTo(x, y);
+          }
+          g.closePath(); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 8; g.strokeStyle = '#1a1a1a'; g.stroke();
+          g.fillStyle = '#1a1a1a'; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.font = `900 ${w.length > 2 ? 64 : 80}px "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif`;
+          g.fillText(w, cx, cy + 4);
+          return new THREE.CanvasTexture(c);
+        });
+        this.sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.texs[0], transparent: true, depthTest: false, depthWrite: false }));
+        this.sp.renderOrder = 10;
+        this.sp.position.set(0.3, d.y, 0);
+        this.el.setObject3D('bark', this.sp);
+      },
+      tick(t) {
+        const d = this.data, s = t / 1000, n = Math.floor(s / d.period), bp = (s % d.period) / d.period;
+        this.sp.material.map = this.texs[n % this.texs.length];
+        const show = bp < 0.6;
+        const pop = bp < 0.12 ? 0.5 + 0.6 * bp / 0.12 : (bp < 0.2 ? 1.1 - (bp - 0.12) / 0.08 * 0.1 : 1);
+        this.sp.visible = show;
+        this.sp.scale.set(d.size * 1.43 * pop, d.size * pop, 1);
+      },
+      remove() { this.el.removeObject3D('bark'); this.texs.forEach(x => x.dispose()); }
     });
   </script>
   <style>
@@ -206,8 +285,9 @@
   <!--
     ===== 事件卡清單 =====
     targets.mind 編譯時的順序一定要跟這裡一樣：
-      targetIndex 0 = 事件卡01_門把很燙_辨識圖.png   （E02 房門前：門把很燙）
-      targetIndex 1 = E01_警報響了_辨識圖.png        （E01 發現火災：警報響了，聞到焦味）
+      targetIndex 0 = 00_門把很燙.png    （E02 房門前：門把很燙）
+      targetIndex 1 = 01_警報響了.png    （E01 發現火災：警報響了，聞到焦味）
+      targetIndex 2 = 02_狗靜不下來.png  （E01 發現火災：狗靜不下來）
     加新卡：複製一整段 <a-entity class="card">，把 targetIndex 改成下一個號碼，
             並在下方程式的 LAYOUT 加上這張卡的擺放數字。
   -->
@@ -217,6 +297,7 @@
     <a-assets>
       <a-asset-item id="door" src="./door_hot.glb"></a-asset-item>
       <a-asset-item id="e01" src="./e01_alarm.glb"></a-asset-item>
+      <a-asset-item id="dog" src="./dog.glb"></a-asset-item>
     </a-assets>
 
     <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
@@ -247,6 +328,20 @@
         <a-entity position="-0.35 0 0">
           <a-entity smoke="count: 12; color: #8e8e94; width: 0.8; rise: 0.6; life: 3.5; size: 0.35; opacity: 0.35; drift: 0.15"></a-entity>
           <a-entity stink="count: 4; width: 0.6; rise: 0.9; life: 2.6"></a-entity>
+        </a-entity>
+      </a-entity>
+    </a-entity>
+    <!-- 卡 2：E01 狗靜不下來（同一個房間，但警報器還沒響） -->
+    <a-entity class="card" data-card="E01-dog" data-name="E01 狗靜不下來" mindar-image-target="targetIndex: 2">
+      <a-entity class="rig">
+        <!-- 牆 + 房門 + 警報器：跟「警報響了」共用同一個模型，只是警報器不加特效（還沒響） -->
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <!-- 狗在門前繞圈跑、一直叫（make_dog.py 產生） -->
+        <a-entity gltf-model="#dog" dog-run="cx: -0.2; cz: 0.55; rx: 0.45; rz: 0.3; speed: 1.6; bark: 1.1"
+                  bark-bubble="period: 1.1; words: 汪！,汪汪！"></a-entity>
+        <!-- 好像有一點燒焦味：比「警報響了」那張更淡、更少 -->
+        <a-entity position="-0.35 0 0">
+          <a-entity stink="count: 3; width: 0.5; rise: 0.7; life: 3; opacity: 0.6"></a-entity>
         </a-entity>
       </a-entity>
     </a-entity>
@@ -282,6 +377,10 @@
         upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
       },
       'E01-night': {   // 還沒實測
+        flat:    { position: '0 0 0',        rotation: '90 0 0', scale: '0.22 0.22 0.22' },
+        upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
+      },
+      'E01-dog': {     // 還沒實測
         flat:    { position: '0 0 0',        rotation: '90 0 0', scale: '0.22 0.22 0.22' },
         upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
       }
