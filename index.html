@@ -4,9 +4,12 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>火場 30 公分 AR</title>
+  <!-- 這個檔案由 build_index.py 產生。要改卡片內容，改 build_index.py 的 CARDS 再重新產生比較不會亂。 -->
   <script src="https://aframe.io/releases/1.5.0/aframe.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
   <script>
+    // 動態煙霧：一群永遠面向鏡頭的煙霧貼圖，從門縫往上飄、慢慢變大、變淡，消失後從底下重生
+    // 用法：<a-entity smoke="count: 40; color: #3c3c42; width: 0.9; rise: 2.2; life: 4"></a-entity>
     // 動態煙霧：一群永遠面向鏡頭的煙霧貼圖，從門縫往上飄、慢慢變大、變淡，消失後從底下重生
     // 用法：<a-entity smoke="count: 40; color: #3c3c42; width: 0.9; rise: 2.2; life: 4"></a-entity>
     AFRAME.registerComponent('smoke', {
@@ -80,7 +83,9 @@
         period: { default: 0.9 },       // 嗶一聲的週期（秒）
         color:  { default: '#ffd21a' }, // 聲音線顏色
         length: { default: 0.30 },      // 聲音線長度
-        thick:  { default: 0.075 }      // 聲音線粗細
+        thick:  { default: 0.075 },     // 聲音線粗細
+        led:    { default: true },      // 要不要紅燈（門外傳來的聲音、喇叭就設 false）
+        sides:  { default: 'both' }     // 聲音線往哪邊冒：both 左右、left、right、up
       },
       init() {
         const THREE = AFRAME.THREE, d = this.data;
@@ -99,10 +104,11 @@
         this.lineTex = new THREE.CanvasTexture(c);
         const geo = new THREE.PlaneGeometry(1, 1); geo.translate(0.5, 0, 0);   // 從起點往外長
         this.lines = [];
-        [1, -1].forEach(side => [-32, 0, 32].forEach((deg, k) => {
+        const bases = { both: [0, Math.PI], left: [Math.PI], right: [0], up: [Math.PI / 2] }[d.sides] || [0, Math.PI];
+        bases.forEach(b => [-32, 0, 32].forEach((deg, k) => {
           const mat = new THREE.MeshBasicMaterial({ map: this.lineTex, transparent: true, depthWrite: false, opacity: 0 });
           const m = new THREE.Mesh(geo, mat);
-          const a = side > 0 ? deg * Math.PI / 180 : Math.PI - deg * Math.PI / 180;
+          const a = b + (b === Math.PI ? -1 : 1) * deg * Math.PI / 180;
           m.rotation.z = a;
           this.group.add(m);
           this.lines.push({ m, a, len: d.length * (k === 1 ? 1.2 : 1), k });
@@ -122,6 +128,7 @@
         this.glow.position.copy(this.led.position); this.glow.position.z += 0.01;
         this.glow.scale.set(d.radius * 1.6, d.radius * 1.6, 1);
         this.group.add(this.glow);
+        this.led.visible = this.glow.visible = d.led;
       },
       tick(t) {
         const d = this.data, ph = (t / 1000 / d.period) % 1;   // 0~1：一聲嗶的進度
@@ -269,6 +276,268 @@
       },
       remove() { this.el.removeObject3D('bark'); this.texs.forEach(x => x.dispose()); }
     });
+
+    // ===== 以下是 E02～R03 新增的共用特效 =====
+
+    // 小工具：找到這個元件所在的事件卡，卡片被掃到時呼叫 fn（讓「煙慢慢壓下來」「長輩慢慢走」每次掃到都從頭開始）
+    function onCardFound(el, fn) {
+      let p = el; while (p && !(p.hasAttribute && p.hasAttribute('mindar-image-target'))) p = p.parentNode;
+      if (p) p.addEventListener('targetFound', fn);
+    }
+    function softTexture(stops) {       // 圓形柔邊貼圖
+      const THREE = AFRAME.THREE, c = document.createElement('canvas'); c.width = c.height = 128;
+      const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      stops.forEach(([o, col]) => gr.addColorStop(o, col)); g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+      return new THREE.CanvasTexture(c);
+    }
+
+    // 火焰：一群往上竄、越往上越小越紅的火舌，底部有一團忽明忽暗的光
+    // <a-entity position="..." fire="width: 0.3; height: 0.5; count: 18"></a-entity>
+    AFRAME.registerComponent('fire', {
+      schema: {
+        width:  { default: 0.3 },   // 火的寬度
+        height: { default: 0.5 },   // 火的高度
+        count:  { default: 18 },    // 火舌數量（大火多一點）
+        size:   { default: 0 },     // 火舌大小，0 = 依寬度自動
+        glow:   { default: 1 }      // 底部光暈強度
+      },
+      init() {
+        const THREE = AFRAME.THREE, d = this.data;
+        this.tex = softTexture([[0, 'rgba(255,255,230,1)'], [0.25, 'rgba(255,210,90,0.95)'], [0.6, 'rgba(255,110,20,0.5)'], [1, 'rgba(255,40,0,0)']]);
+        this.gtex = softTexture([[0, 'rgba(255,150,40,0.9)'], [0.5, 'rgba(255,90,20,0.35)'], [1, 'rgba(255,60,0,0)']]);
+        this.group = new THREE.Group(); this.el.setObject3D('fire', this.group);
+        this.glowS = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.gtex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+        this.glowS.position.set(0, d.height * 0.25, 0.02); this.group.add(this.glowS);
+        this.parts = [];
+        const sz = d.size || Math.max(0.08, d.width * 0.7);
+        for (let i = 0; i < d.count; i++) {
+          const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: '#ffffff' }));
+          this.group.add(s);
+          const p = { s, sz }; this.reset(p); p.age = Math.random() * p.life; this.parts.push(p);
+        }
+        this.c1 = new THREE.Color('#ffe080'); this.c2 = new THREE.Color('#ff3a10'); this.tmp = new THREE.Color();
+      },
+      reset(p) {
+        const d = this.data;
+        p.age = 0; p.life = (0.45 + Math.random() * 0.5) * Math.sqrt(Math.max(d.height, 0.1) / 0.5);
+        p.x0 = (Math.random() + Math.random() - 1) * d.width / 2; p.z0 = (Math.random() - 0.5) * d.width * 0.5;
+        p.ph = Math.random() * 6.28;
+      },
+      tick(t, dt) {
+        const d = this.data, sec = Math.min(dt || 16, 50) / 1000;
+        for (const p of this.parts) {
+          p.age += sec; if (p.age > p.life) this.reset(p);
+          const k = p.age / p.life;
+          p.s.position.set(p.x0 * (1 - k * 0.6) + Math.sin(t / 120 + p.ph) * d.width * 0.06, d.height * Math.pow(k, 0.8), p.z0);
+          const sc = p.sz * (1 - k * 0.65) * (k < 0.12 ? k / 0.12 : 1);
+          p.s.scale.set(sc, sc * 1.35, 1);
+          this.tmp.copy(this.c1).lerp(this.c2, k); p.s.material.color.copy(this.tmp);
+          p.s.material.opacity = (1 - k) * 0.95;
+        }
+        const fl = 0.75 + 0.25 * Math.sin(t / 70) * Math.sin(t / 113);
+        this.glowS.material.opacity = d.glow * fl;
+        const gs = Math.max(d.width, d.height * 0.6) * 2.2; this.glowS.scale.set(gs, gs, 1);
+      },
+      remove() { this.el.removeObject3D('fire'); this.tex.dispose(); this.gtex.dispose(); }
+    });
+
+    // 煙層：一大片煙團積在天花板下，可以設定「慢慢往下壓」
+    // <a-entity position="中心 x 0 中心 z" smoke-layer="w: 1.6; d: 3.6; top: 2.4; bottom: 0.6; sink: 6"></a-entity>
+    AFRAME.registerComponent('smoke-layer', {
+      schema: {
+        w: { default: 1.6 }, d: { default: 2 },        // 範圍：寬（x）、深（z）
+        top: { default: 2.4 }, bottom: { default: 1.2 }, // 煙層的上緣、下緣高度
+        count: { default: 40 },                           // 煙團數量（越多越濃，手機越吃力）
+        color: { default: '#2a2a2e' },                    // 黑煙偏暗、白煙偏亮
+        opacity: { default: 0.8 },
+        size: { default: 0.9 },                           // 煙團大小
+        sink: { default: 0 }                              // 幾秒內從天花板壓到 bottom（0 = 一開始就在）
+      },
+      init() {
+        const THREE = AFRAME.THREE, d = this.data;
+        const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+        for (let i = 0; i < 14; i++) {
+          const x = 36 + Math.random() * 56, y = 36 + Math.random() * 56, r = 24 + Math.random() * 24;
+          const gr = g.createRadialGradient(x, y, 0, x, y, r);
+          gr.addColorStop(0, 'rgba(255,255,255,0.4)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+          g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+        }
+        this.tex = new THREE.CanvasTexture(c);
+        this.group = new THREE.Group(); this.el.setObject3D('smokelayer', this.group);
+        this.parts = [];
+        for (let i = 0; i < d.count; i++) {
+          const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, color: d.color, transparent: true, depthWrite: false, opacity: 0 }));
+          s.material.rotation = Math.random() * 6.28;
+          this.group.add(s);
+          this.parts.push({ s, x: (Math.random() - 0.5) * d.w, z: (Math.random() - 0.5) * d.d, h: Math.pow(Math.random(), 1.4),
+                            sc: d.size * (0.7 + Math.random() * 0.6), ph: Math.random() * 6.28, rot: (Math.random() - 0.5) * 0.3 });
+        }
+        this.t0 = null; onCardFound(this.el, () => { this.t0 = null; });
+      },
+      tick(t, dt) {
+        const d = this.data, sec = Math.min(dt || 16, 50) / 1000;
+        if (this.t0 === null) this.t0 = t;
+        const k = d.sink > 0 ? Math.min(1, (t - this.t0) / 1000 / d.sink) : 1;
+        const bot = d.top - (d.top - d.bottom) * (0.15 + 0.85 * k);
+        for (const p of this.parts) {
+          p.s.position.set(p.x + Math.sin(t / 2500 + p.ph) * 0.12, d.top - (d.top - bot) * p.h, p.z + Math.cos(t / 3100 + p.ph) * 0.08);
+          p.s.scale.set(p.sc, p.sc, 1);
+          p.s.material.rotation += p.rot * sec;
+          p.s.material.opacity = d.opacity * (0.75 + 0.25 * Math.sin(t / 1300 + p.ph)) * (1 - 0.35 * p.h);
+        }
+      },
+      remove() { this.el.removeObject3D('smokelayer'); this.tex.dispose(); }
+    });
+
+    // 文字泡泡：對話框（round）、爆炸框（burst）、標籤（box）。永遠面向鏡頭。
+    // text 用「|」換行；用「,」分開的會輪流出現（例如狗叫「汪！,汪汪！」）
+    // <a-entity position="..." pop-text="text: 請問哪裡失火？; shape: round; size: 0.35; period: 0"></a-entity>
+    AFRAME.registerComponent('pop-text', {
+      schema: {
+        text:   { default: '嗶！' },
+        shape:  { default: 'round' },     // round 對話框 / burst 爆炸框 / box 標籤
+        size:   { default: 0.3 },         // 高度（公尺，跟模型同單位）
+        period: { default: 0 },           // 0 = 一直顯示；> 0 = 每幾秒跳出一次
+        show:   { default: 0.6 },         // 每次顯示的時間比例
+        fill:   { default: '#ffffff' },
+        ink:    { default: '#1a1a1a' },
+        tail:   { default: 'down' }       // round 對話框的小尾巴：down、left、right、none
+      },
+      init() {
+        const THREE = AFRAME.THREE, d = this.data;
+        this.texs = d.text.split(',').map(txt => {
+          const lines = txt.split('|'), fs = 64, lh = fs * 1.25;
+          const c = document.createElement('canvas'), g = c.getContext('2d');
+          const fnt = `900 ${fs}px "Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif`;
+          g.font = fnt;
+          const tw = Math.max(...lines.map(l => g.measureText(l).width));
+          const padX = d.shape === 'burst' ? 90 : 44, padY = d.shape === 'burst' ? 70 : 30, tailH = d.shape === 'round' && d.tail !== 'none' ? 40 : 0;
+          const bw = tw + padX * 2, bh = lines.length * lh + padY * 2;
+          c.width = Math.ceil(bw + 16); c.height = Math.ceil(bh + tailH + 16);
+          g.font = fnt; g.lineJoin = 'round';
+          const x0 = 8, y0 = 8, cx = x0 + bw / 2, cy = y0 + bh / 2;
+          g.beginPath();
+          if (d.shape === 'burst') {
+            const N = 16;
+            for (let i = 0; i <= N * 2; i++) {
+              const a = i / (N * 2) * Math.PI * 2, r = i % 2 ? 0.8 : 1;
+              const x = cx + Math.cos(a) * bw / 2 * r, y = cy + Math.sin(a) * bh / 2 * r;
+              i ? g.lineTo(x, y) : g.moveTo(x, y);
+            }
+          } else {
+            const r = d.shape === 'box' ? 14 : Math.min(bh / 2, 60);
+            g.moveTo(x0 + r, y0); g.arcTo(x0 + bw, y0, x0 + bw, y0 + bh, r); g.arcTo(x0 + bw, y0 + bh, x0, y0 + bh, r);
+            if (tailH) {   // 小尾巴
+              const tx = d.tail === 'left' ? x0 + bw * 0.22 : d.tail === 'right' ? x0 + bw * 0.78 : cx;
+              g.lineTo(tx + 26, y0 + bh); g.lineTo(tx + (d.tail === 'right' ? 20 : -20), y0 + bh + tailH); g.lineTo(tx - 26, y0 + bh);
+            }
+            g.arcTo(x0, y0 + bh, x0, y0, r); g.arcTo(x0, y0, x0 + bw, y0, r);
+          }
+          g.closePath(); g.fillStyle = d.fill; g.fill(); g.lineWidth = 8; g.strokeStyle = d.ink; g.stroke();
+          g.fillStyle = d.ink; g.textAlign = 'center'; g.textBaseline = 'middle';
+          lines.forEach((l, i) => g.fillText(l, cx, cy + (i - (lines.length - 1) / 2) * lh + 4));
+          const tex = new THREE.CanvasTexture(c); tex.aspect = c.width / c.height; tex.hFrac = (bh + 16) / c.height;
+          return tex;
+        });
+        this.sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.texs[0], transparent: true, depthTest: false, depthWrite: false }));
+        this.sp.renderOrder = 10;
+        this.el.setObject3D('poptext', this.sp);
+      },
+      tick(t) {
+        const d = this.data, tex = this.texs;
+        let pop = 1, idx = 0, vis = true;
+        if (d.period > 0) {
+          const s = t / 1000, bp = (s % d.period) / d.period;
+          idx = Math.floor(s / d.period) % tex.length; vis = bp < d.show;
+          pop = bp < 0.12 ? 0.5 + 0.6 * bp / 0.12 : (bp < 0.2 ? 1.1 - (bp - 0.12) / 0.08 * 0.1 : 1);
+        }
+        const m = tex[idx]; this.sp.material.map = m; this.sp.visible = vis;
+        const h = d.size / m.hFrac;
+        this.sp.scale.set(h * m.aspect * pop, h * pop, 1);
+      },
+      remove() { this.el.removeObject3D('poptext'); this.texs.forEach(x => x.dispose()); }
+    });
+
+    // 火花：一陣一陣噴出的小亮點（延長線起火）
+    AFRAME.registerComponent('sparks', {
+      schema: { count: { default: 14 }, burst: { default: 0.8 }, speed: { default: 0.6 } },
+      init() {
+        const THREE = AFRAME.THREE, d = this.data;
+        this.tex = softTexture([[0, 'rgba(255,255,255,1)'], [0.3, 'rgba(255,230,120,0.9)'], [1, 'rgba(255,160,0,0)']]);
+        this.group = new THREE.Group(); this.el.setObject3D('sparks', this.group);
+        this.parts = [];
+        for (let i = 0; i < d.count; i++) {
+          const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+          s.scale.set(0.04, 0.04, 1); this.group.add(s);
+          this.parts.push({ s, delay: Math.random() * 0.15, vx: (Math.random() - 0.5) * d.speed, vy: (0.4 + Math.random()) * d.speed, vz: (Math.random() - 0.3) * d.speed * 0.6 });
+        }
+      },
+      tick(t) {
+        const d = this.data, s = (t / 1000) % d.burst;
+        for (const p of this.parts) {
+          const a = s - p.delay, life = d.burst * 0.6;
+          if (a < 0 || a > life) { p.s.visible = false; continue; }
+          p.s.visible = true;
+          p.s.position.set(p.vx * a, p.vy * a - 2.5 * a * a, p.vz * a);
+          p.s.material.opacity = 1 - a / life;
+        }
+      },
+      remove() { this.el.removeObject3D('sparks'); this.tex.dispose(); }
+    });
+
+    // 模型零件擺動（貓尾巴、坐在地上的長輩前後晃）
+    // <a-entity gltf-model="#cat" part-wiggle="part: tail; axis: y; amp: 0.6; speed: 3"></a-entity>
+    // part 留空 = 整個模型一起動
+    AFRAME.registerComponent('part-wiggle', {
+      schema: { part: { default: '' }, axis: { default: 'y' }, amp: { default: 0.5 }, speed: { default: 3 }, base: { default: 0 } },
+      init() {
+        this.objs = [];
+        if (!this.data.part) { this.objs = [this.el.object3D]; return; }
+        this.el.addEventListener('model-loaded', () => {
+          this.el.getObject3D('mesh').traverse(o => { if (o.isMesh && o.name.startsWith(this.data.part)) this.objs.push(o); });
+        });
+      },
+      tick(t) {
+        const d = this.data, v = d.base + d.amp * Math.sin(t / 1000 * d.speed);
+        this.objs.forEach(o => { o.rotation[d.axis] = v; });
+      }
+    });
+
+    // 沿直線慢慢走（長輩走不快），走到底停一下再從頭開始；每次掃到卡片也從頭開始
+    // <a-entity gltf-model="#elder" walk-path="from: -0.4 0 -2.4; to: -0.4 0 0.2; dur: 14"></a-entity>
+    AFRAME.registerComponent('walk-path', {
+      schema: { from: { type: 'vec3' }, to: { type: 'vec3' }, dur: { default: 12 }, pause: { default: 2 }, sway: { default: 0.06 }, step: { default: 1.4 } },
+      init() { this.t0 = null; onCardFound(this.el, () => { this.t0 = null; }); },
+      tick(t) {
+        const d = this.data, o = this.el.object3D;
+        if (this.t0 === null) this.t0 = t;
+        const s = ((t - this.t0) / 1000) % (d.dur + d.pause), k = Math.min(1, s / d.dur), moving = k < 1;
+        o.position.set(d.from.x + (d.to.x - d.from.x) * k, d.from.y + (d.to.y - d.from.y) * k + (moving ? Math.abs(Math.sin(s * d.step * Math.PI)) * 0.02 : 0),
+                       d.from.z + (d.to.z - d.from.z) * k);
+        o.rotation.set(0, Math.atan2(d.to.x - d.from.x, d.to.z - d.from.z), moving ? Math.sin(s * d.step * Math.PI) * d.sway : 0);
+      }
+    });
+
+    // 連動：兩個警報器之間，一顆顆紅點沿著弧線傳過去（R02）
+    AFRAME.registerComponent('link-pulse', {
+      schema: { from: { type: 'vec3' }, to: { type: 'vec3' }, arc: { default: 0.5 }, count: { default: 16 }, period: { default: 0.9 }, color: { default: '#ff3a2a' } },
+      init() {
+        const THREE = AFRAME.THREE, d = this.data;
+        this.tex = softTexture([[0, 'rgba(255,255,255,1)'], [0.4, 'rgba(255,255,255,0.6)'], [1, 'rgba(255,255,255,0)']]);
+        this.group = new THREE.Group(); this.el.setObject3D('link', this.group); this.dots = [];
+        for (let i = 0; i < d.count; i++) {
+          const u = i / (d.count - 1), s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, color: d.color, transparent: true, depthWrite: false }));
+          const lerp = (a, b) => a + (b - a) * u;
+          s.position.set(lerp(d.from.x, d.to.x), lerp(d.from.y, d.to.y) + d.arc * 4 * u * (1 - u), lerp(d.from.z, d.to.z));
+          s.scale.set(0.09, 0.09, 1); this.group.add(s); this.dots.push({ s, u });
+        }
+      },
+      tick(t) {
+        const ph = (t / 1000 / this.data.period) % 1;
+        this.dots.forEach(({ s, u }) => { const dd = Math.abs(u - ph); s.material.opacity = 0.25 + 0.75 * Math.max(0, 1 - dd * 6); });
+      },
+      remove() { this.el.removeObject3D('link'); this.tex.dispose(); }
+    });
   </script>
   <style>
     body { margin: 0; overflow: hidden; }
@@ -284,65 +553,318 @@
 
   <!--
     ===== 事件卡清單 =====
-    targets.mind 編譯時的順序一定要跟這裡一樣：
-      targetIndex 0 = 00_門把很燙.png    （E02 房門前：門把很燙）
-      targetIndex 1 = 01_警報響了.png    （E01 發現火災：警報響了，聞到焦味）
-      targetIndex 2 = 02_狗靜不下來.png  （E01 發現火災：狗靜不下來）
-    加新卡：複製一整段 <a-entity class="card">，把 targetIndex 改成下一個號碼，
-            並在下方程式的 LAYOUT 加上這張卡的擺放數字。
+    targets.mind 編譯時，辨識圖的順序一定要跟這裡一樣（檔名開頭的數字就是順序）：
+      targetIndex 0  = 00_門把很燙.png      （門把很燙）
+      targetIndex 1  = 01_警報響了.png      （警報響了，聞到焦味）
+      targetIndex 2  = 02_狗靜不下來.png     （狗靜不下來）
+      targetIndex 3  = 03_門把不燙.png      （門把不燙）
+      targetIndex 4  = 04_走廊白煙.png      （走廊：白煙、很薄）
+      targetIndex 5  = 05_走廊黑煙.png      （走廊：黑煙、很濃）
+      targetIndex 6  = 06_樓梯往下沒煙.png    （樓梯間：往下沒有煙）
+      targetIndex 7  = 07_樓梯往下濃煙.png    （樓梯間：往下有濃煙）
+      targetIndex 8  = 08_袖子著火.png      （袖子著火）
+      targetIndex 9  = 09_從起火房間出來.png   （從起火的房間出來）
+      targetIndex 10 = 10_撥通119.png     （撥通 119）
+      targetIndex 11 = 11_貓躲床底.png      （貓躲在床底下）
+      targetIndex 12 = 12_狗沒跟上.png      （狗沒跟上）
+      targetIndex 13 = 13_大樓廣播.png      （廣播說發生火災）
+      targetIndex 14 = 14_長輩走不快.png     （長輩走不快）
+      targetIndex 15 = 15_長輩站不起來.png    （坐在地上站不起來）
+      targetIndex 16 = 16_另一個出口.png     （一頭有濃煙，另一頭沒有）
+      targetIndex 17 = 17_油鍋小火.png      （油鍋：火還小）
+      targetIndex 18 = 18_油鍋大火.png      （油鍋：火燒到天花板）
+      targetIndex 19 = 19_紙箱起火.png      （紙箱起火）
+      targetIndex 20 = 20_延長線起火.png     （延長線起火）
+      targetIndex 21 = 21_低處的空氣.png     （獎勵：低處的空氣）
+      targetIndex 22 = 22_警報器提早響.png    （獎勵：警報器提早響了）
+      targetIndex 23 = 23_關上的門.png      （獎勵：關上的門）
   -->
-  <a-scene mindar-image="imageTargetSrc: ./targets.mind;"
+  <a-scene mindar-image="imageTargetSrc: ./targets.mind; maxTrack: 1"
            color-space="sRGB" renderer="colorManagement: true; physicallyCorrectLights: true"
            vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
-    <a-assets>
+    <a-assets timeout="30000">
       <a-asset-item id="door" src="./door_hot.glb"></a-asset-item>
       <a-asset-item id="e01" src="./e01_alarm.glb"></a-asset-item>
       <a-asset-item id="dog" src="./dog.glb"></a-asset-item>
+      <a-asset-item id="corridor" src="./corridor.glb"></a-asset-item>
+      <a-asset-item id="corridorsp" src="./corridor_speaker.glb"></a-asset-item>
+      <a-asset-item id="corridorlr" src="./corridor_lr.glb"></a-asset-item>
+      <a-asset-item id="stairs" src="./stairs.glb"></a-asset-item>
+      <a-asset-item id="stairsexit" src="./stairs_exit.glb"></a-asset-item>
+      <a-asset-item id="kitchen" src="./kitchen.glb"></a-asset-item>
+      <a-asset-item id="roomopen" src="./room_open.glb"></a-asset-item>
+      <a-asset-item id="bed" src="./bed.glb"></a-asset-item>
+      <a-asset-item id="cat" src="./cat.glb"></a-asset-item>
+      <a-asset-item id="box" src="./box.glb"></a-asset-item>
+      <a-asset-item id="ext" src="./extinguisher.glb"></a-asset-item>
+      <a-asset-item id="strip" src="./powerstrip.glb"></a-asset-item>
+      <a-asset-item id="phone" src="./phone.glb"></a-asset-item>
+      <a-asset-item id="arm" src="./arm.glb"></a-asset-item>
+      <a-asset-item id="elder" src="./elder.glb"></a-asset-item>
+      <a-asset-item id="eldersit" src="./elder_sit.glb"></a-asset-item>
     </a-assets>
 
     <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
     <a-light type="ambient" intensity="1.2"></a-light>
     <a-light type="directional" intensity="2" position="0.5 1 1"></a-light>
 
-    <!-- 卡 0：E02 門把很燙 -->
-    <a-entity class="card" data-card="E02-hot" data-name="事件卡 01 門把很燙" mindar-image-target="targetIndex: 0">
+    <!-- 卡 0：門把很燙 -->
+    <a-entity class="card" data-card="E02-hot" data-name="門把很燙" mindar-image-target="targetIndex: 0">
       <a-entity class="rig">
         <a-gltf-model src="#door"></a-gltf-model>
         <!-- 門把發燙的紅光（一閃一閃放大縮小） -->
         <a-sphere position="0.35 1.0 0.13" radius="0.1" segments-width="16" segments-height="12"
                   material="color: #ff4a10; emissive: #ff3a00; emissiveIntensity: 1; transparent: true; opacity: 0.35; depthWrite: false"
                   animation="property: scale; from: 0.8 0.8 0.8; to: 1.5 1.5 1.5; dir: alternate; loop: true; dur: 700; easing: easeInOutSine"></a-sphere>
-        <!-- 門縫冒出的黑煙（數字可以調：count 濃度、rise 高度、life 速度、color 顏色） -->
+        <!-- 門縫冒出的黑煙 -->
         <a-entity smoke="count: 40; color: #3c3c42; width: 0.9; rise: 2.2; life: 4"></a-entity>
       </a-entity>
     </a-entity>
 
-    <!-- 卡 1：E01 警報響了，聞到焦味 -->
-    <a-entity class="card" data-card="E01-night" data-name="E01 警報響了，聞到焦味" mindar-image-target="targetIndex: 1">
+    <!-- 卡 1：警報響了，聞到焦味 -->
+    <a-entity class="card" data-card="E01-night" data-name="警報響了，聞到焦味" mindar-image-target="targetIndex: 1">
       <a-entity class="rig">
-        <!-- 牆 + 房門 + 牆上的警報器（make_e01.py 產生） -->
         <a-gltf-model src="#e01"></a-gltf-model>
-        <!-- 警報器：紅燈閃 + 黃色聲音線。位置和 radius、front 要和 make_e01.py 的 ALARM_X/ALARM_Y/ALARM_R/ALARM_FRONT 一樣 -->
         <a-entity position="0.6 2.2 0" alarm-fx="radius: 0.16; front: 0.075; period: 0.9"></a-entity>
-        <!-- 焦味：門縫底下飄出淡淡的煙 + 灰色波浪線。x 是門的中心（make_e01.py 的 DOOR_X） -->
         <a-entity position="-0.35 0 0">
           <a-entity smoke="count: 12; color: #8e8e94; width: 0.8; rise: 0.6; life: 3.5; size: 0.35; opacity: 0.35; drift: 0.15"></a-entity>
           <a-entity stink="count: 4; width: 0.6; rise: 0.9; life: 2.6"></a-entity>
         </a-entity>
       </a-entity>
     </a-entity>
-    <!-- 卡 2：E01 狗靜不下來（同一個房間，但警報器還沒響） -->
-    <a-entity class="card" data-card="E01-dog" data-name="E01 狗靜不下來" mindar-image-target="targetIndex: 2">
+
+    <!-- 卡 2：狗靜不下來 -->
+    <a-entity class="card" data-card="E01-dog" data-name="狗靜不下來" mindar-image-target="targetIndex: 2">
       <a-entity class="rig">
-        <!-- 牆 + 房門 + 警報器：跟「警報響了」共用同一個模型，只是警報器不加特效（還沒響） -->
         <a-gltf-model src="#e01"></a-gltf-model>
-        <!-- 狗在門前繞圈跑、一直叫（make_dog.py 產生） -->
         <a-entity gltf-model="#dog" dog-run="cx: -0.2; cz: 0.55; rx: 0.45; rz: 0.3; speed: 1.6; bark: 1.1"
                   bark-bubble="period: 1.1; words: 汪！,汪汪！"></a-entity>
-        <!-- 好像有一點燒焦味：比「警報響了」那張更淡、更少 -->
-        <a-entity position="-0.35 0 0">
-          <a-entity stink="count: 3; width: 0.5; rise: 0.7; life: 3; opacity: 0.6"></a-entity>
+        <a-entity position="-0.35 0 0"><a-entity stink="count: 3; width: 0.5; rise: 0.7; life: 3; opacity: 0.6"></a-entity></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 3：門把不燙 -->
+    <a-entity class="card" data-card="E02-cool" data-name="門把不燙" mindar-image-target="targetIndex: 3">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <!-- 門把：藍色涼涼的光圈 + 「不燙」標籤 -->
+        <a-sphere position="0.0 1.0 0.11" radius="0.09" segments-width="16" segments-height="12"
+                  material="shader: flat; color: #4fb8ff; transparent: true; opacity: 0.35; depthWrite: false"
+                  animation="property: scale; from: 0.8 0.8 0.8; to: 1.4 1.4 1.4; dir: alternate; loop: true; dur: 900; easing: easeInOutSine"></a-sphere>
+        <a-entity position="0.32 1.28 0.2" pop-text="text: 不燙; shape: box; size: 0.22; fill: #dff2ff; ink: #0b5394"></a-entity>
+        <!-- 門外傳來的警報聲：門上方冒出聲音線 + 「嗶——」 -->
+        <a-entity position="-0.35 2.3 0.05" alarm-fx="led: false; sides: up; radius: 0.12; front: 0.02; period: 0.9"></a-entity>
+        <a-entity position="-0.35 2.95 0.1" pop-text="text: 嗶——嗶——; shape: burst; size: 0.22; period: 0.9; show: 0.5; fill: #fff3b0"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 4：走廊：白煙、很薄 -->
+    <a-entity class="card" data-card="E03-white" data-name="走廊：白煙、很薄" mindar-image-target="targetIndex: 4">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridor"></a-gltf-model>
+        <a-entity position="0 0 -1.2" smoke-layer="w: 1.5; d: 3.4; top: 2.4; bottom: 1.5; count: 34; color: #e4e4e8; opacity: 0.35; size: 1.0"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 5：走廊：黑煙、很濃 -->
+    <a-entity class="card" data-card="E03-black" data-name="走廊：黑煙、很濃" mindar-image-target="targetIndex: 5">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridor"></a-gltf-model>
+        <!-- 黑煙一層層往下壓：6 秒內從天花板壓到離地 0.5 公尺 -->
+        <a-entity position="0 0 -1.2" smoke-layer="w: 1.6; d: 3.6; top: 2.5; bottom: 0.5; count: 70; color: #202024; opacity: 0.92; size: 1.1; sink: 6"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 6：樓梯間：往下沒有煙 -->
+    <a-entity class="card" data-card="E04-clear" data-name="樓梯間：往下沒有煙" mindar-image-target="targetIndex: 6">
+      <a-entity class="rig">
+        <a-gltf-model src="#stairs"></a-gltf-model>
+        <!-- 樓上（往上的樓梯頂端）飄下來的煙味 -->
+        <a-entity position="0.48 1.0 -1.9"><a-entity stink="count: 3; width: 0.5; rise: 0.8; life: 3"></a-entity></a-entity>
+        <a-entity position="0.48 1.4 -2.3" smoke="count: 10; color: #9a9aa0; width: 0.6; rise: 0.6; life: 4; size: 0.5; opacity: 0.3"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 7：樓梯間：往下有濃煙 -->
+    <a-entity class="card" data-card="E04-smoky" data-name="樓梯間：往下有濃煙" mindar-image-target="targetIndex: 7">
+      <a-entity class="rig">
+        <a-gltf-model src="#stairs"></a-gltf-model>
+        <!-- 往下的樓梯間灌滿濃煙，往上沒有煙 -->
+        <a-entity position="-0.48 0 -1.2" smoke-layer="w: 0.9; d: 2.6; top: 0.5; bottom: -1.4; count: 45; color: #1e1e22; opacity: 0.9; size: 0.9"></a-entity>
+        <a-entity position="-0.48 0 -0.2" smoke="count: 14; color: #2a2a2e; width: 0.8; rise: 0.9; life: 3.5; size: 0.7; opacity: 0.6"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 8：袖子著火 -->
+    <a-entity class="card" data-card="E05-on" data-name="袖子著火" mindar-image-target="targetIndex: 8">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <!-- 房間裡的小火（你剛經過的地方） -->
+        <a-entity position="0.75 0 0.35" fire="width: 0.35; height: 0.55; count: 16"></a-entity>
+        <!-- 你的手臂（放大，在畫面前面），袖子燒起來 -->
+        <a-entity position="0.05 0 0.85" scale="1.8 1.8 1.8">
+          <a-entity gltf-model="#arm"></a-entity>
+          <a-entity position="0.16 0.97 0.52" fire="width: 0.22; height: 0.3; count: 16; size: 0.14"></a-entity>
         </a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 9：從起火的房間出來 -->
+    <a-entity class="card" data-card="E06-fire" data-name="從起火的房間出來" mindar-image-target="targetIndex: 9">
+      <a-entity class="rig">
+        <a-gltf-model src="#roomopen"></a-gltf-model>
+        <!-- 身後房間裡的大火，越燒越大 -->
+        <a-entity position="-0.35 0 -0.8" fire="width: 0.9; height: 2.0; count: 40; size: 0.45"
+                  animation="property: scale; from: 0.6 0.6 0.6; to: 1.15 1.15 1.15; dur: 8000; easing: easeOutQuad; loop: true"></a-entity>
+        <a-entity position="-0.35 0 -0.8" smoke-layer="w: 1.2; d: 1.4; top: 3.1; bottom: 2.2; count: 24; color: #222226; opacity: 0.8; size: 0.9"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 10：撥通 119 -->
+    <a-entity class="card" data-card="E07-call" data-name="撥通 119" mindar-image-target="targetIndex: 10">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <a-entity position="0.6 2.2 0" alarm-fx="radius: 0.16; front: 0.075; period: 0.9"></a-entity>
+        <a-entity position="0.15 0 0.75" gltf-model="#phone"></a-entity>
+        <a-entity position="0.15 1.3 0.75" pop-text="text: 119 您好，|請問哪裡失火？; shape: round; size: 0.42; tail: down"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 11：貓躲在床底下 -->
+    <a-entity class="card" data-card="E08-hide" data-name="貓躲在床底下" mindar-image-target="targetIndex: 11">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <a-entity position="0.6 2.2 0" alarm-fx="radius: 0.16; front: 0.075; period: 0.9"></a-entity>
+        <a-entity position="-0.35 0 0" smoke="count: 22; color: #55555b; width: 0.85; rise: 1.2; life: 3.5; size: 0.6; opacity: 0.6"></a-entity>
+        <a-entity position="0.0 0 -0.05" gltf-model="#bed"></a-entity>
+        <!-- 床底下的貓：只露出發亮的眼睛，尾巴甩來甩去 -->
+        <a-entity position="0.55 0 1.7" gltf-model="#cat" part-wiggle="part: tail; axis: y; amp: 0.5; speed: 4"></a-entity>
+        <a-entity position="0.55 0.5 2.05" pop-text="text: 喵……; shape: round; size: 0.18; period: 2.2; show: 0.5; tail: left"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 12：狗沒跟上 -->
+    <a-entity class="card" data-card="E08-behind" data-name="狗沒跟上" mindar-image-target="targetIndex: 12">
+      <a-entity class="rig">
+        <a-gltf-model src="#stairsexit"></a-gltf-model>
+        <!-- 樓上傳來狗叫聲（看不到狗，只看到聲音） -->
+        <a-entity position="-0.47 2.45 -3.2" alarm-fx="led: false; sides: up; radius: 0.15; front: 0; period: 1.1"></a-entity>
+        <a-entity position="-0.2 2.95 -3.0" pop-text="text: 汪！汪！,汪汪汪！; shape: burst; size: 0.3; period: 1.1; show: 0.6"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 13：廣播說發生火災 -->
+    <a-entity class="card" data-card="E09-call" data-name="廣播說發生火災" mindar-image-target="targetIndex: 13">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridorsp"></a-gltf-model>
+        <a-entity position="0.5 2.05 -0.6" alarm-fx="led: false; sides: left; radius: 0.12; front: 0; period: 1.2"></a-entity>
+        <a-entity position="-0.1 2.75 -0.6" pop-text="text: 本大樓發生火災，|請住戶立即避難。; shape: round; size: 0.45; tail: right"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 14：長輩走不快 -->
+    <a-entity class="card" data-card="E10-slow" data-name="長輩走不快" mindar-image-target="targetIndex: 14">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridor"></a-gltf-model>
+        <a-entity position="0 0 -1.2" smoke-layer="w: 1.5; d: 3.4; top: 2.4; bottom: 1.6; count: 30; color: #d8d8dc; opacity: 0.35; size: 1.0"></a-entity>
+        <!-- 拄拐杖的長輩扶著牆，慢慢往前走 -->
+        <a-entity gltf-model="#elder" walk-path="from: -0.45 0 -2.3; to: -0.45 0 0.1; dur: 16; pause: 2; sway: 0.07; step: 0.9"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 15：坐在地上站不起來 -->
+    <a-entity class="card" data-card="E10-down" data-name="坐在地上站不起來" mindar-image-target="targetIndex: 15">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridor"></a-gltf-model>
+        <!-- 坐在地上的長輩，想站卻站不起來（身體前後晃） -->
+        <a-entity position="-0.1 0 -0.5" gltf-model="#eldersit" part-wiggle="axis: x; amp: 0.08; speed: 2.2"></a-entity>
+        <a-entity position="0.35 1.25 -0.5" pop-text="text: 站不起來……; shape: round; size: 0.25; tail: left"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 16：一頭有濃煙，另一頭沒有 -->
+    <a-entity class="card" data-card="E11-blocked" data-name="一頭有濃煙，另一頭沒有" mindar-image-target="targetIndex: 16">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridorlr"></a-gltf-model>
+        <!-- 左邊（往樓梯）濃煙，右邊（逃生門）沒有煙 -->
+        <a-entity position="-1.25 0 -0.1" smoke-layer="w: 1.5; d: 1.0; top: 2.5; bottom: 0.3; count: 50; color: #1e1e22; opacity: 0.92; size: 0.9"></a-entity>
+        <a-entity position="-1.9 0 0" smoke="count: 16; color: #2a2a2e; width: 0.5; rise: 2.0; life: 3.5; size: 0.8; opacity: 0.7"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 17：油鍋：火還小 -->
+    <a-entity class="card" data-card="E12-small" data-name="油鍋：火還小" mindar-image-target="targetIndex: 17">
+      <a-entity class="rig">
+        <a-gltf-model src="#kitchen"></a-gltf-model>
+        <a-entity position="-0.38 1.0 -0.3" fire="width: 0.25; height: 0.32; count: 16; size: 0.16"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 18：油鍋：火燒到天花板 -->
+    <a-entity class="card" data-card="E12-big" data-name="油鍋：火燒到天花板" mindar-image-target="targetIndex: 18">
+      <a-entity class="rig">
+        <a-gltf-model src="#kitchen"></a-gltf-model>
+        <a-entity position="-0.38 1.0 -0.3" fire="width: 0.45; height: 1.45; count: 40; size: 0.35"></a-entity>
+        <a-entity position="0 0 -0.2" smoke-layer="w: 2.2; d: 1.0; top: 2.6; bottom: 1.8; count: 36; color: #1e1e22; opacity: 0.85; size: 0.8"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 19：紙箱起火 -->
+    <a-entity class="card" data-card="E13-paper" data-name="紙箱起火" mindar-image-target="targetIndex: 19">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <a-entity position="0.6 0 0.45" gltf-model="#box"></a-entity>
+        <a-entity position="0.6 0.4 0.45" fire="width: 0.35; height: 0.45; count: 18"></a-entity>
+        <!-- 門邊的滅火器 -->
+        <a-entity position="-0.98 0 0.2" gltf-model="#ext"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 20：延長線起火 -->
+    <a-entity class="card" data-card="E13-plug" data-name="延長線起火" mindar-image-target="targetIndex: 20">
+      <a-entity class="rig">
+        <a-gltf-model src="#strip"></a-gltf-model>
+        <a-entity position="0.27 0.14 0.35" sparks="count: 14; burst: 0.8; speed: 0.6"></a-entity>
+        <a-entity position="0.27 0.12 0.35" fire="width: 0.1; height: 0.18; count: 12; size: 0.08; glow: 0.8"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 21：獎勵：低處的空氣 -->
+    <a-entity class="card" data-card="R01-low-air" data-name="獎勵：低處的空氣" mindar-image-target="targetIndex: 21">
+      <a-entity class="rig">
+        <a-gltf-model src="#corridor"></a-gltf-model>
+        <a-entity position="0 0 -1.2" smoke-layer="w: 1.6; d: 3.6; top: 2.5; bottom: 0.75; count: 55; color: #2a2a2e; opacity: 0.8; size: 1.0"></a-entity>
+        <!-- 離地 30 公分的黃線（兩側牆上） -->
+        <a-box position="-0.77 0.3 -1.2" width="0.02" height="0.03" depth="3.6" material="shader: flat; color: #ffd21a"></a-box>
+        <a-box position="0.77 0.3 -1.2" width="0.02" height="0.03" depth="3.6" material="shader: flat; color: #ffd21a"></a-box>
+        <a-entity position="0 0.55 0.3" pop-text="text: 離地 30 公分|空氣比較好; shape: box; size: 0.32; fill: #fff6c8"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 22：獎勵：警報器提早響了 -->
+    <a-entity class="card" data-card="R02-early-alarm" data-name="獎勵：警報器提早響了" mindar-image-target="targetIndex: 22">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <a-entity position="0.6 2.2 0" alarm-fx="radius: 0.16; front: 0.075; period: 0.9"></a-entity>
+        <!-- 隔壁房間（右邊轉角那面牆）的警報器同時響 -->
+        <a-entity position="1.1 0 1.1" rotation="0 -90 0">
+          <a-gltf-model src="#e01"></a-gltf-model>
+          <a-entity position="0.6 2.2 0" alarm-fx="radius: 0.16; front: 0.075; period: 0.9"></a-entity>
+        </a-entity>
+        <a-entity link-pulse="from: 0.6 2.3 0.1; to: 1.0 2.3 1.7; arc: 0.5; period: 0.9"></a-entity>
+      </a-entity>
+    </a-entity>
+
+    <!-- 卡 23：獎勵：關上的門 -->
+    <a-entity class="card" data-card="R03-closed-door" data-name="獎勵：關上的門" mindar-image-target="targetIndex: 23">
+      <a-entity class="rig">
+        <a-gltf-model src="#e01"></a-gltf-model>
+        <!-- 門後（牆的另一邊）的大火和濃煙，被關上的門擋住 -->
+        <a-entity position="-0.35 0 -0.9" fire="width: 1.4; height: 3.0; count: 40; size: 0.6"></a-entity>
+        <a-entity position="-0.2 0 -0.9" smoke-layer="w: 2.0; d: 1.0; top: 3.4; bottom: 2.4; count: 30; color: #1e1e22; opacity: 0.85; size: 1.0"></a-entity>
+        <!-- 門縫透出一點火光 -->
+        <a-box position="-0.35 0.012 0.03" width="0.86" height="0.02" depth="0.02" material="shader: flat; color: #ff8a30"
+               animation="property: material.opacity; from: 0.5; to: 1; dir: alternate; loop: true; dur: 300"></a-box>
       </a-entity>
     </a-entity>
   </a-scene>
@@ -350,9 +872,7 @@
   <button id="restart">重新開始相機</button>
 
   <script>
-    // 相機卡住時的處理：
-    // 1. 切到別的 App 或關螢幕再回來時，自動重開相機
-    // 2. 右上角「重新開始相機」按鈕，手動重開，不用整頁重新整理
+    // 相機卡住時的處理：切到別的 App 再回來自動重開；右上角按鈕手動重開
     const sceneEl = document.querySelector('a-scene');
     let ar = null;
     const getAR = () => ar || (ar = sceneEl.systems['mindar-image-system']);
@@ -368,22 +888,33 @@
     });
     document.getElementById('restart').onclick = restartAR;
 
-    // 擺放方式：預設「平放」（iPad、紙卡平放在桌上，模型從圖上站起來）
-    // 網址後面加 ?mode=upright 則是「直立螢幕」（電腦螢幕，模型疊在圖上畫的場景上）
-    // 每張卡各自一組數字，實測後在這裡調。
+    // 擺放方式：預設「平放」（iPad、紙卡平放在桌上）；網址加 ?mode=upright 是「直立螢幕」
+    // 每張卡各自一組數字（實測後在 build_index.py 的 CARDS 改縮放）
     const LAYOUT = {
-      'E02-hot': {
-        flat:    { position: '0 0 0',        rotation: '90 0 0', scale: '0.2 0.2 0.2' },
-        upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
-      },
-      'E01-night': {   // 還沒實測
-        flat:    { position: '0 0 0',        rotation: '90 0 0', scale: '0.22 0.22 0.22' },
-        upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
-      },
-      'E01-dog': {     // 還沒實測
-        flat:    { position: '0 0 0',        rotation: '90 0 0', scale: '0.22 0.22 0.22' },
-        upright: { position: '0 -0.43 0.02', rotation: '0 0 0',  scale: '0.4 0.4 0.4' }
-      }
+      'E02-hot': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.2 0.2 0.2"}, "upright": {"position": "0 -0.43 0.02", "rotation": "0 0 0", "scale": "0.4 0.4 0.4"}},
+      'E01-night': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E01-dog': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E02-cool': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E03-white': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'E03-black': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'E04-clear': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.2 0.2 0.2"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.32 0.32 0.32"}},
+      'E04-smoky': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.2 0.2 0.2"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.32 0.32 0.32"}},
+      'E05-on': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E06-fire': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E07-call': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E08-hide': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.2 0.2 0.2"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.32 0.32 0.32"}},
+      'E08-behind': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'E09-call': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'E10-slow': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'E10-down': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'E11-blocked': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.2 0.2 0.2"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.32 0.32 0.32"}},
+      'E12-small': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E12-big': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E13-paper': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}},
+      'E13-plug': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.4 0.4 0.4"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.64 0.64 0.64"}},
+      'R01-low-air': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.18 0.18 0.18"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.288 0.288 0.288"}},
+      'R02-early-alarm': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.16 0.16 0.16"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.256 0.256 0.256"}},
+      'R03-closed-door': {"flat": {"position": "0 0 0", "rotation": "90 0 0", "scale": "0.22 0.22 0.22"}, "upright": {"position": "0 -0.5 0.02", "rotation": "0 0 0", "scale": "0.352 0.352 0.352"}}
     };
     const mode = new URLSearchParams(location.search).get('mode') === 'upright' ? 'upright' : 'flat';
     const hint = document.getElementById('hint');
